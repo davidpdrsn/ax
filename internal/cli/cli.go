@@ -8,6 +8,7 @@ import (
 	"io"
 
 	"github.com/davidpdrsn/ax/internal/commands/calendar"
+	"github.com/davidpdrsn/ax/internal/commands/weather"
 	"github.com/spf13/cobra"
 )
 
@@ -68,6 +69,7 @@ func newRoot() *cobra.Command {
 		calendar.New(),
 		newSkillCommand(),
 		newVersionCommand(),
+		weather.New(),
 	)
 
 	markArgErrorsAsUsage(root)
