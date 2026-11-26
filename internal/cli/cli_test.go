@@ -25,6 +25,12 @@ func TestExitCodes(t *testing.T) {
 		{[]string{"no-such-command"}, exitUsage},
 		{[]string{"version", "--no-such-flag"}, exitUsage},
 		{[]string{"version", "extra-arg"}, exitUsage},
+		{[]string{"calendar"}, exitOK},
+		{[]string{"calendar", "no-such-command"}, exitUsage},
+		{[]string{"calendar", "add", "Lunch"}, exitUsage},
+		{[]string{"calendar", "add", "--start", "12:00"}, exitUsage},
+		{[]string{"calendar", "add", "Lunch", "--start", "noon"}, exitUsage},
+		{[]string{"calendar", "add", "Lunch", "--start", "12:00", "--duration", "0s"}, exitUsage},
 	}
 	for _, tt := range tests {
 		code, _, stderr := run(t, tt.args...)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/davidpdrsn/ax/internal/commands/calendar"
 	"github.com/spf13/cobra"
 )
 
@@ -64,6 +65,7 @@ func newRoot() *cobra.Command {
 
 	// Every command is listed here. Add new ones in alphabetical order.
 	root.AddCommand(
+		calendar.New(),
 		newSkillCommand(),
 		newVersionCommand(),
 	)
@@ -81,10 +83,19 @@ func (e usageError) Unwrap() error { return e.err }
 
 // markArgErrorsAsUsage wraps the positional argument validators of cmd and
 // its subcommands, so that commands can use cobra.ExactArgs and friends and
-// still exit with exitUsage.
+// still exit with exitUsage. A command can also check its flags in Args.
+//
+// Cobra checks required flags after Args and returns a plain error, so the
+// wrapper checks them first to report a missing flag as a usage error too.
 func markArgErrorsAsUsage(cmd *cobra.Command) {
 	if validate := cmd.Args; validate != nil {
 		cmd.Args = func(cmd *cobra.Command, args []string) error {
+			if err := cmd.ValidateRequiredFlags(); err != nil {
+				return usageError{err}
+			}
+			if err := cmd.ValidateFlagGroups(); err != nil {
+				return usageError{err}
+			}
 			if err := validate(cmd, args); err != nil {
 				return usageError{err}
 			}
