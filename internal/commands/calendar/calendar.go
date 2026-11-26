@@ -1,16 +1,11 @@
-// Package calendar adds events to Apple Calendar through Calendar.app's
-// AppleScript interface.
+// Package calendar reads and changes the calendars in macOS Calendar through
+// EventKit.
 package calendar
 
 import (
-	"bytes"
-	"context"
-	_ "embed"
-	"errors"
 	"fmt"
 	"io"
-	"os/exec"
-	"strconv"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,92 +17,363 @@ import (
 func New() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "calendar",
-		Short: "Work with Apple Calendar",
-		Args:  cobra.NoArgs,
+		Short: "List, add, change and delete events in Apple Calendar",
+		Long: `List, add, change and delete events in Apple Calendar.
+
+The commands use EventKit, so they see every account Calendar.app has, such
+as iCloud and Google. The first run asks for access to calendars.
+
+Times are local. A time flag takes "YYYY-MM-DD HH:MM", or "HH:MM" for today.
+
+Every event has an id, which list prints. One occurrence of a repeating
+event has an id that ends in "@" and its original start in Unix seconds.
+update and delete change only that occurrence, unless you pass --future to
+change it and every later one.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return cmd.Help()
 		},
 	}
-	cmd.AddCommand(newAddCommand())
+	cmd.AddCommand(
+		newAddCommand(),
+		newCalendarsCommand(),
+		newDeleteCommand(),
+		newGetCommand(),
+		newListCommand(),
+		newUpdateCommand(),
+	)
 	return cmd
+}
+
+func newCalendarsCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "calendars",
+		Short: "List the calendars",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cals, err := listCalendars(cmd.Context())
+			if err != nil {
+				return err
+			}
+			return output.Print(cmd, cals, func(w io.Writer) error {
+				for _, c := range cals {
+					var notes []string
+					if c.Default {
+						notes = append(notes, "default")
+					}
+					if !c.Writable {
+						notes = append(notes, "read-only")
+					}
+					line := fmt.Sprintf("%s (%s)", c.Name, c.Account)
+					if len(notes) > 0 {
+						line += ", " + strings.Join(notes, ", ")
+					}
+					if _, err := fmt.Fprintln(w, line); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+		},
+	}
+}
+
+func newListCommand() *cobra.Command {
+	var (
+		from         day
+		days         int
+		calendarName string
+	)
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "List the events in a range of days",
+		Example: `  ax calendar list
+  ax calendar list --from 2026-12-01 --days 7 --calendar Work`,
+		Args: func(cmd *cobra.Command, args []string) error {
+			if err := cobra.NoArgs(cmd, args); err != nil {
+				return err
+			}
+			if days < 1 {
+				return fmt.Errorf("--days must be at least 1, got %d", days)
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			start := from.t
+			if start.IsZero() {
+				start = midnight(time.Now())
+			}
+			end := start.AddDate(0, 0, days)
+			events, err := listEvents(cmd.Context(), start, end, calendarName)
+			if err != nil {
+				return err
+			}
+			slices.SortStableFunc(events, func(a, b Event) int { return a.Start.Compare(b.Start) })
+			return output.Print(cmd, events, func(w io.Writer) error {
+				for _, ev := range events {
+					if err := writeEvent(w, ev); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+		},
+	}
+	cmd.Flags().Var(&from, "from", `first day, "YYYY-MM-DD" (default today)`)
+	cmd.Flags().IntVar(&days, "days", 1, "number of days")
+	cmd.Flags().StringVar(&calendarName, "calendar", "", "only this calendar")
+	return cmd
+}
+
+func newGetCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "get ID",
+		Short: "Print one event",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id, err := ParseEventID(args[0])
+			if err != nil {
+				return err
+			}
+			ev, err := getEvent(cmd.Context(), id)
+			if err != nil {
+				return err
+			}
+			return printEvent(cmd, ev)
+		},
+	}
 }
 
 func newAddCommand() *cobra.Command {
 	var (
-		start        startTime
+		start        localTime
 		duration     time.Duration
 		calendarName string
+		location     string
+		notes        string
 	)
 	cmd := &cobra.Command{
 		Use:   "add TITLE",
-		Short: "Add an event to Apple Calendar",
-		Long: `Add an event to Apple Calendar.
-
---start takes local time as "YYYY-MM-DD HH:MM", or "HH:MM" for today.
-Without --calendar the event goes in the first calendar that Calendar.app
-can write to.`,
+		Short: "Add an event",
 		Example: `  ax calendar add "Lunch" --start 12:00
   ax calendar add "Review" --start "2026-12-01 14:30" --duration 30m --calendar Work`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := cobra.ExactArgs(1)(cmd, args); err != nil {
 				return err
 			}
-			if duration <= 0 {
-				return fmt.Errorf("--duration must be positive, got %s", duration)
-			}
-			return nil
+			return checkDuration(duration)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ev := event{
-				Title:    args[0],
-				Calendar: calendarName,
-				Start:    start.t,
-				End:      start.t.Add(duration),
+			fields := eventFields{
+				Title: &args[0],
+				Start: unixPtr(start.t),
+				End:   unixPtr(start.t.Add(duration)),
 			}
-			added, err := addEvent(cmd.Context(), ev)
+			if location != "" {
+				fields.Location = &location
+			}
+			if notes != "" {
+				fields.Notes = &notes
+			}
+			ev, err := addEvent(cmd.Context(), calendarName, fields)
 			if err != nil {
 				return err
 			}
-			return output.Print(cmd, added, func(w io.Writer) error {
-				_, err := fmt.Fprintf(w, "Added %q to %s, %s to %s\n",
-					added.Title, added.Calendar,
-					added.Start.Format("2006-01-02 15:04"), added.End.Format("15:04"))
-				return err
-			})
+			return printEvent(cmd, ev)
 		},
 	}
-	cmd.Flags().Var(&start, "start", `start in local time, "YYYY-MM-DD HH:MM" or "HH:MM" for today`)
-	cmd.Flags().DurationVar(&duration, "duration", time.Hour, "length of the event, such as 30m or 2h")
-	cmd.Flags().StringVar(&calendarName, "calendar", "", "name of the calendar (default: the first writable one)")
+	cmd.Flags().Var(&start, "start", `start, "YYYY-MM-DD HH:MM" or "HH:MM" for today`)
+	cmd.Flags().DurationVar(&duration, "duration", time.Hour, "length, such as 30m or 2h")
+	cmd.Flags().StringVar(&calendarName, "calendar", "", "name of the calendar (default: Calendar.app's default calendar)")
+	cmd.Flags().StringVar(&location, "location", "", "location")
+	cmd.Flags().StringVar(&notes, "notes", "", "notes")
 	if err := cmd.MarkFlagRequired("start"); err != nil {
 		panic(err) // Only fails if the flag doesn't exist.
 	}
 	return cmd
 }
 
-// startTime is a flag value for a local date and time.
-type startTime struct{ t time.Time }
+func newUpdateCommand() *cobra.Command {
+	var (
+		title    string
+		start    localTime
+		duration time.Duration
+		location string
+		notes    string
+		future   bool
+	)
+	fieldFlags := []string{"title", "start", "duration", "location", "notes"}
+	cmd := &cobra.Command{
+		Use:   "update ID",
+		Short: "Change an event",
+		Long: `Change an event. Fields without a flag stay as they are.
 
-func (s *startTime) String() string {
-	if s.t.IsZero() {
-		return ""
+--start moves the event and keeps its length. --duration changes its length
+and keeps its start.`,
+		Example: `  ax calendar update ID --start 15:00
+  ax calendar update ID --title "Lunch with Ana" --location Café`,
+		Args: func(cmd *cobra.Command, args []string) error {
+			if err := cobra.ExactArgs(1)(cmd, args); err != nil {
+				return err
+			}
+			if !slices.ContainsFunc(fieldFlags, cmd.Flags().Changed) {
+				return fmt.Errorf("nothing to change; pass at least one of --%s", strings.Join(fieldFlags, ", --"))
+			}
+			if cmd.Flags().Changed("duration") {
+				return checkDuration(duration)
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id, err := ParseEventID(args[0])
+			if err != nil {
+				return err
+			}
+			changed := cmd.Flags().Changed
+			var fields eventFields
+			if changed("start") || changed("duration") {
+				ev, err := getEvent(cmd.Context(), id)
+				if err != nil {
+					return err
+				}
+				newStart, newEnd := reschedule(ev, start.t, duration)
+				fields.Start, fields.End = unixPtr(newStart), unixPtr(newEnd)
+			}
+			if changed("title") {
+				fields.Title = &title
+			}
+			if changed("location") {
+				fields.Location = &location
+			}
+			if changed("notes") {
+				fields.Notes = &notes
+			}
+			ev, err := updateEvent(cmd.Context(), id, spanFor(future), fields)
+			if err != nil {
+				return err
+			}
+			return printEvent(cmd, ev)
+		},
 	}
-	return s.t.Format("2006-01-02 15:04")
+	cmd.Flags().StringVar(&title, "title", "", "new title")
+	cmd.Flags().Var(&start, "start", `new start, "YYYY-MM-DD HH:MM" or "HH:MM" for today`)
+	cmd.Flags().DurationVar(&duration, "duration", 0, "new length, such as 30m or 2h")
+	cmd.Flags().StringVar(&location, "location", "", `new location, "" to clear it`)
+	cmd.Flags().StringVar(&notes, "notes", "", `new notes, "" to clear them`)
+	cmd.Flags().BoolVar(&future, "future", false, "for a repeating event, also change every later occurrence")
+	return cmd
 }
 
-func (s *startTime) Type() string { return "time" }
-
-func (s *startTime) Set(v string) error {
-	t, err := parseStart(v, time.Now())
-	if err != nil {
-		return err
+// reschedule returns ev's new start and end. A zero start keeps ev's start,
+// and a zero duration keeps its length.
+func reschedule(ev Event, start time.Time, duration time.Duration) (time.Time, time.Time) {
+	if start.IsZero() {
+		start = ev.Start
 	}
-	s.t = t
+	if duration == 0 {
+		duration = ev.End.Sub(ev.Start)
+	}
+	return start, start.Add(duration)
+}
+
+func newDeleteCommand() *cobra.Command {
+	var future bool
+	cmd := &cobra.Command{
+		Use:   "delete ID",
+		Short: "Delete an event",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id, err := ParseEventID(args[0])
+			if err != nil {
+				return err
+			}
+			ev, err := deleteEvent(cmd.Context(), id, spanFor(future))
+			if err != nil {
+				return err
+			}
+			return output.Print(cmd, ev, func(w io.Writer) error {
+				_, err := fmt.Fprint(w, "Deleted ")
+				if err != nil {
+					return err
+				}
+				return writeEvent(w, ev)
+			})
+		},
+	}
+	cmd.Flags().BoolVar(&future, "future", false, "for a repeating event, also delete every later occurrence")
+	return cmd
+}
+
+func spanFor(future bool) Span {
+	if future {
+		return SpanFuture
+	}
+	return SpanThis
+}
+
+func checkDuration(d time.Duration) error {
+	if d <= 0 {
+		return fmt.Errorf("--duration must be positive, got %s", d)
+	}
 	return nil
 }
 
-// parseStart reads v as local time. "HH:MM" means that time on the day of now.
-func parseStart(v string, now time.Time) (time.Time, error) {
+func printEvent(cmd *cobra.Command, ev Event) error {
+	return output.Print(cmd, ev, func(w io.Writer) error { return writeEvent(w, ev) })
+}
+
+// writeEvent writes ev on one line: when, title, calendar and id.
+func writeEvent(w io.Writer, ev Event) error {
+	_, err := fmt.Fprintf(w, "%s  %s  (%s)  %s\n", when(ev), ev.Title, ev.Calendar, ev.ID)
+	return err
+}
+
+func when(ev Event) string {
+	const day, clock = "2006-01-02", "15:04"
+	start, end := ev.Start.Local(), ev.End.Local()
+	if ev.AllDay {
+		// An all-day event ends at midnight after its last day.
+		last := end.Add(-time.Second)
+		if last.Format(day) == start.Format(day) {
+			return start.Format(day) + " all day"
+		}
+		return start.Format(day) + " to " + last.Format(day) + " all day"
+	}
+	if end.Format(day) == start.Format(day) {
+		return start.Format(day+" "+clock) + "-" + end.Format(clock)
+	}
+	return start.Format(day+" "+clock) + " to " + end.Format(day+" "+clock)
+}
+
+func midnight(t time.Time) time.Time {
+	y, m, d := t.Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, t.Location())
+}
+
+// localTime is a flag value for a local date and time.
+type localTime struct{ t time.Time }
+
+func (l *localTime) String() string {
+	if l.t.IsZero() {
+		return ""
+	}
+	return l.t.Format("2006-01-02 15:04")
+}
+
+func (l *localTime) Type() string { return "time" }
+
+func (l *localTime) Set(v string) error {
+	t, err := parseLocalTime(v, time.Now())
+	if err != nil {
+		return err
+	}
+	l.t = t
+	return nil
+}
+
+// parseLocalTime reads v as local time. "HH:MM" means that time on the day
+// of now.
+func parseLocalTime(v string, now time.Time) (time.Time, error) {
 	if t, err := time.ParseInLocation("2006-01-02 15:04", v, now.Location()); err == nil {
 		return t, nil
 	}
@@ -118,51 +384,23 @@ func parseStart(v string, now time.Time) (time.Time, error) {
 	return time.Time{}, fmt.Errorf(`%q is not "YYYY-MM-DD HH:MM" or "HH:MM"`, v)
 }
 
-type event struct {
-	Title string `json:"title"`
-	// Calendar is the calendar's name. Empty means the first writable one.
-	Calendar string    `json:"calendar"`
-	Start    time.Time `json:"start"`
-	End      time.Time `json:"end"`
-	// UID is Calendar.app's id for the event. addEvent sets it.
-	UID string `json:"uid,omitempty"`
+// day is a flag value for the start of a local day.
+type day struct{ t time.Time }
+
+func (d *day) String() string {
+	if d.t.IsZero() {
+		return ""
+	}
+	return d.t.Format("2006-01-02")
 }
 
-//go:embed add.applescript
-var addScript string
+func (d *day) Type() string { return "date" }
 
-// addEvent creates ev in Calendar.app and returns it with the calendar's name
-// and the event's UID filled in.
-func addEvent(ctx context.Context, ev event) (event, error) {
-	cmd := exec.CommandContext(ctx, "osascript", append([]string{"-e", addScript}, scriptArgs(ev)...)...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			return event{}, fmt.Errorf("adding the event in Calendar.app: %s", msg)
-		}
-		return event{}, fmt.Errorf("adding the event in Calendar.app: %w", err)
+func (d *day) Set(v string) error {
+	t, err := time.ParseInLocation("2006-01-02", v, time.Local)
+	if err != nil {
+		return fmt.Errorf(`%q is not "YYYY-MM-DD"`, v)
 	}
-	calendarName, uid, ok := strings.Cut(strings.TrimSpace(stdout.String()), "\n")
-	if !ok {
-		return event{}, errors.New("osascript printed no event UID")
-	}
-	ev.Calendar = calendarName
-	ev.UID = uid
-	return ev, nil
-}
-
-// scriptArgs are the arguments add.applescript takes. Times go as local wall
-// clock parts, because AppleScript dates have no time zone. The numbers come
-// first: osascript stops reading options at the first argument that isn't
-// one, so a title such as "-x" can't be taken for an option.
-func scriptArgs(ev event) []string {
-	var args []string
-	for _, t := range []time.Time{ev.Start.Local(), ev.End.Local()} {
-		y, m, d := t.Date()
-		secs := t.Hour()*3600 + t.Minute()*60 + t.Second()
-		args = append(args, strconv.Itoa(y), strconv.Itoa(int(m)), strconv.Itoa(d), strconv.Itoa(secs))
-	}
-	return append(args, ev.Calendar, ev.Title)
+	d.t = t
+	return nil
 }
