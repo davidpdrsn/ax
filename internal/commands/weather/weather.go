@@ -7,6 +7,9 @@ import (
 	"io"
 	"strings"
 	"time"
+	// Embeds the time zone database, so Europe/Copenhagen loads on a
+	// machine without one.
+	_ "time/tzdata"
 
 	"github.com/davidpdrsn/ax/internal/output"
 	"github.com/spf13/cobra"
@@ -25,15 +28,20 @@ func New() *cobra.Command {
 
 It reads the newest HARMONIE forecast from DMI's open data API, which DMI
 updates every 3 hours. Each spell is a run of hours with at least 0.1 mm of
-the same kind: rain, sleet or snow. Times are local.`,
+the same kind: rain, sleet or snow. Times and "today" are Copenhagen time,
+whatever the machine's time zone.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			copenhagen, err := time.LoadLocation("Europe/Copenhagen")
+			if err != nil {
+				return err
+			}
 			steps, err := fetchSteps(cmd.Context())
 			if err != nil {
 				return err
 			}
-			now := time.Now()
-			f := Forecast{Run: steps[0].at.Local(), From: now, To: midnightAfter(now)}
+			now := time.Now().In(copenhagen)
+			f := Forecast{Run: steps[0].at.In(copenhagen), From: now, To: midnightAfter(now)}
 			f.Spells = spells(steps, f.From, f.To)
 			return output.Print(cmd, f, func(w io.Writer) error {
 				return writeForecast(w, f)
