@@ -8,10 +8,16 @@ import (
 	"testing"
 )
 
+// run runs ax as built for macOS, which has every command.
 func run(t *testing.T, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
+	return runOn(t, "darwin", args...)
+}
+
+func runOn(t *testing.T, goos string, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
 	var out, errOut bytes.Buffer
-	code = Main(context.Background(), args, &out, &errOut)
+	code = execute(context.Background(), newRoot(goos), args, &out, &errOut)
 	return code, out.String(), errOut.String()
 }
 
@@ -74,5 +80,19 @@ func TestSkillListsCommands(t *testing.T) {
 		if strings.Contains(stdout, unwanted) {
 			t.Errorf("skill output lists %q:\n%s", unwanted, stdout)
 		}
+	}
+}
+
+func TestMacOSOnlyCommandsAreLeftOutOnLinux(t *testing.T) {
+	code, _, _ := runOn(t, "linux", "calendar", "list")
+	if code != exitUsage {
+		t.Errorf("ax calendar list on linux: exit code %d, want %d", code, exitUsage)
+	}
+	_, stdout, _ := runOn(t, "linux", "skill")
+	if strings.Contains(stdout, "- `ax calendar") {
+		t.Errorf("skill output on linux lists ax calendar:\n%s", stdout)
+	}
+	if !strings.Contains(stdout, "- `ax weather`") {
+		t.Errorf("skill output on linux is missing ax weather:\n%s", stdout)
 	}
 }

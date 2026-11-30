@@ -1,6 +1,6 @@
 # ax
 
-`ax` is David's CLI for misc automations. Every automation is a subcommand of `ax`. Check the list below before you look for a separate tool or write a one-off script.
+`ax` is David's CLI for misc automations. Every automation is a subcommand of `ax`. Check the list below before you look for a separate tool or write a one-off script. The list has only the commands that work on this machine. Some, such as `ax calendar`, exist only on macOS.
 
 ## Running commands
 

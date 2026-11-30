@@ -9,6 +9,7 @@
 - `internal/cli/skill.md` is the guide that `ax skill` prints. `ax skill` appends the command list itself, built from the cobra tree.
 - `internal/output` prints a result as JSON or as text.
 - Put automations in `internal/commands/<group>`, one package per group. Each package exports `New() *cobra.Command`, and `newRoot` adds it.
+- ax runs on macOS and on Linux servers. `newRoot` adds a command that only works on macOS, such as `calendar`, in its macOS-only block, so ax built for Linux leaves it out. Every package still compiles and passes its tests on both.
 
 ## Rules for commands
 
@@ -24,6 +25,6 @@ Add a third-party package when a command needs it, not before.
 
 ## Validation
 
-Run `just check`. It needs the dev shell (`nix develop`, or direnv with `.envrc`).
+Run `just check`. Run it on Linux too after a change that could depend on the system, such as on butbox (`ssh butbox`). It needs the dev shell (`nix develop`, or direnv with `.envrc`).
 
 After changing `go.mod`, run `just fix-hash` to update `nix/vendor-hash`, then `just nix-build`.
