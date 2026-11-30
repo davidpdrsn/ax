@@ -9,7 +9,7 @@
 - `internal/cli/skill.md` is the guide that `ax skill` prints. `ax skill` appends the command list itself, built from the cobra tree.
 - `internal/output` prints a result as JSON or as text.
 - Put automations in `internal/commands/<group>`, one package per group. Each package exports `New() *cobra.Command`, and `newRoot` adds it.
-- ax runs on macOS and on Linux servers. `newRoot` adds a command that only works on macOS, such as `calendar`, in its macOS-only block, so ax built for Linux leaves it out. Every package still compiles and passes its tests on both.
+- ax runs on macOS and on Linux servers, so every command works on both. Talk to services over their network APIs, not through macOS apps or `osascript`.
 
 ## Rules for commands
 

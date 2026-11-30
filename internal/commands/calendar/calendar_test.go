@@ -34,10 +34,10 @@ func TestParseLocalTime(t *testing.T) {
 
 func TestEventIDRoundTrip(t *testing.T) {
 	ids := []EventID{
-		{Identifier: "ABC:DEF"},
-		{Identifier: "ABC:abc123@google.com"},
-		{Identifier: "ABC:DEF", Occurrence: time.Unix(1795690800, 0)},
-		{Identifier: "ABC:abc123@google.com", Occurrence: time.Unix(1795690800, 0)},
+		{Path: "CAL/ABC.ics"},
+		{Path: "CAL/abc123@google.com.ics"},
+		{Path: "CAL/ABC.ics", Occurrence: time.Unix(1795690800, 0)},
+		{Path: "CAL/abc123@google.com.ics", Occurrence: time.Unix(1795690800, 0)},
 	}
 	for _, id := range ids {
 		got, err := ParseEventID(id.String())
@@ -45,7 +45,7 @@ func TestEventIDRoundTrip(t *testing.T) {
 			t.Errorf("ParseEventID(%q): %v", id, err)
 			continue
 		}
-		if got.Identifier != id.Identifier || !got.Occurrence.Equal(id.Occurrence) {
+		if got.Path != id.Path || !got.Occurrence.Equal(id.Occurrence) {
 			t.Errorf("ParseEventID(%q) = %+v, want %+v", id, got, id)
 		}
 	}

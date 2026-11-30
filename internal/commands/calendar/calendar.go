@@ -1,5 +1,5 @@
-// Package calendar reads and changes the calendars in macOS Calendar through
-// EventKit.
+// Package calendar reads and changes the calendars of David's iCloud account
+// over CalDAV, so it works on any machine.
 package calendar
 
 import (
@@ -17,18 +17,23 @@ import (
 func New() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "calendar",
-		Short: "List, add, change and delete events in Apple Calendar",
-		Long: `List, add, change and delete events in Apple Calendar.
+		Short: "List, add, change and delete events in iCloud Calendar",
+		Long: `List, add, change and delete events in iCloud Calendar.
 
-The commands use EventKit, so they see every account Calendar.app has, such
-as iCloud and Google. The first run asks for access to calendars.
+The commands reach the calendars of an iCloud account over CalDAV, so they
+work on any machine. They read the Apple ID and an app-specific password
+from ~/.config/ax/icloud.json:
+
+  {"username": "<Apple ID>", "app_password": "<app-specific password>"}
+
+Make the password at account.apple.com, Sign-In and Security, App-Specific
+Passwords.
 
 Times are local. A time flag takes "YYYY-MM-DD HH:MM", or "HH:MM" for today.
 
 Every event has an id, which list prints. One occurrence of a repeating
 event has an id that ends in "@" and its original start in Unix seconds.
-update and delete change only that occurrence, unless you pass --future to
-change it and every later one.`,
+update and delete change only that occurrence.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return cmd.Help()
@@ -51,7 +56,11 @@ func newCalendarsCommand() *cobra.Command {
 		Short: "List the calendars",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cals, err := listCalendars(cmd.Context())
+			s, err := openStore(cmd.Context())
+			if err != nil {
+				return err
+			}
+			cals, err := s.calendars(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -104,7 +113,11 @@ func newListCommand() *cobra.Command {
 				start = midnight(time.Now())
 			}
 			end := start.AddDate(0, 0, days)
-			events, err := listEvents(cmd.Context(), start, end, calendarName)
+			s, err := openStore(cmd.Context())
+			if err != nil {
+				return err
+			}
+			events, err := s.list(cmd.Context(), start, end, calendarName)
 			if err != nil {
 				return err
 			}
@@ -135,7 +148,11 @@ func newGetCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			ev, err := getEvent(cmd.Context(), id)
+			s, err := openStore(cmd.Context())
+			if err != nil {
+				return err
+			}
+			ev, err := s.get(cmd.Context(), id)
 			if err != nil {
 				return err
 			}
@@ -164,18 +181,19 @@ func newAddCommand() *cobra.Command {
 			return checkDuration(duration)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			fields := eventFields{
-				Title: &args[0],
-				Start: unixPtr(start.t),
-				End:   unixPtr(start.t.Add(duration)),
-			}
+			end := start.t.Add(duration)
+			fields := eventFields{Title: &args[0], Start: &start.t, End: &end}
 			if location != "" {
 				fields.Location = &location
 			}
 			if notes != "" {
 				fields.Notes = &notes
 			}
-			ev, err := addEvent(cmd.Context(), calendarName, fields)
+			s, err := openStore(cmd.Context())
+			if err != nil {
+				return err
+			}
+			ev, err := s.add(cmd.Context(), calendarName, fields)
 			if err != nil {
 				return err
 			}
@@ -184,7 +202,7 @@ func newAddCommand() *cobra.Command {
 	}
 	cmd.Flags().Var(&start, "start", `start, "YYYY-MM-DD HH:MM" or "HH:MM" for today`)
 	cmd.Flags().DurationVar(&duration, "duration", time.Hour, "length, such as 30m or 2h")
-	cmd.Flags().StringVar(&calendarName, "calendar", "", "name of the calendar (default: Calendar.app's default calendar)")
+	cmd.Flags().StringVar(&calendarName, "calendar", "", "name of the calendar (default: the account's default calendar)")
 	cmd.Flags().StringVar(&location, "location", "", "location")
 	cmd.Flags().StringVar(&notes, "notes", "", "notes")
 	if err := cmd.MarkFlagRequired("start"); err != nil {
@@ -200,7 +218,6 @@ func newUpdateCommand() *cobra.Command {
 		duration time.Duration
 		location string
 		notes    string
-		future   bool
 	)
 	fieldFlags := []string{"title", "start", "duration", "location", "notes"}
 	cmd := &cobra.Command{
@@ -229,15 +246,19 @@ and keeps its start.`,
 			if err != nil {
 				return err
 			}
+			s, err := openStore(cmd.Context())
+			if err != nil {
+				return err
+			}
 			changed := cmd.Flags().Changed
 			var fields eventFields
 			if changed("start") || changed("duration") {
-				ev, err := getEvent(cmd.Context(), id)
+				ev, err := s.get(cmd.Context(), id)
 				if err != nil {
 					return err
 				}
 				newStart, newEnd := reschedule(ev, start.t, duration)
-				fields.Start, fields.End = unixPtr(newStart), unixPtr(newEnd)
+				fields.Start, fields.End = &newStart, &newEnd
 			}
 			if changed("title") {
 				fields.Title = &title
@@ -248,7 +269,7 @@ and keeps its start.`,
 			if changed("notes") {
 				fields.Notes = &notes
 			}
-			ev, err := updateEvent(cmd.Context(), id, spanFor(future), fields)
+			ev, err := s.update(cmd.Context(), id, fields)
 			if err != nil {
 				return err
 			}
@@ -260,7 +281,6 @@ and keeps its start.`,
 	cmd.Flags().DurationVar(&duration, "duration", 0, "new length, such as 30m or 2h")
 	cmd.Flags().StringVar(&location, "location", "", `new location, "" to clear it`)
 	cmd.Flags().StringVar(&notes, "notes", "", `new notes, "" to clear them`)
-	cmd.Flags().BoolVar(&future, "future", false, "for a repeating event, also change every later occurrence")
 	return cmd
 }
 
@@ -277,8 +297,7 @@ func reschedule(ev Event, start time.Time, duration time.Duration) (time.Time, t
 }
 
 func newDeleteCommand() *cobra.Command {
-	var future bool
-	cmd := &cobra.Command{
+	return &cobra.Command{
 		Use:   "delete ID",
 		Short: "Delete an event",
 		Args:  cobra.ExactArgs(1),
@@ -287,7 +306,11 @@ func newDeleteCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			ev, err := deleteEvent(cmd.Context(), id, spanFor(future))
+			s, err := openStore(cmd.Context())
+			if err != nil {
+				return err
+			}
+			ev, err := s.delete(cmd.Context(), id)
 			if err != nil {
 				return err
 			}
@@ -300,15 +323,6 @@ func newDeleteCommand() *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().BoolVar(&future, "future", false, "for a repeating event, also delete every later occurrence")
-	return cmd
-}
-
-func spanFor(future bool) Span {
-	if future {
-		return SpanFuture
-	}
-	return SpanThis
 }
 
 func checkDuration(d time.Duration) error {

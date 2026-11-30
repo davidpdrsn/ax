@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"runtime"
 
 	"github.com/davidpdrsn/ax/internal/commands/calendar"
 	"github.com/davidpdrsn/ax/internal/commands/weather"
@@ -25,11 +24,7 @@ const (
 
 // Main runs ax with args and returns the process exit code.
 func Main(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	return execute(ctx, newRoot(runtime.GOOS), args, stdout, stderr)
-}
-
-// execute runs root with args and returns the process exit code.
-func execute(ctx context.Context, root *cobra.Command, args []string, stdout, stderr io.Writer) int {
+	root := newRoot()
 	root.SetArgs(args)
 	root.SetOut(stdout)
 	root.SetErr(stderr)
@@ -49,9 +44,7 @@ func execute(ctx context.Context, root *cobra.Command, args []string, stdout, st
 	return exitFailed
 }
 
-// newRoot builds the command tree for the operating system goos, as
-// runtime.GOOS names it.
-func newRoot(goos string) *cobra.Command {
+func newRoot() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "ax",
 		Short:         "One CLI for misc automations",
@@ -73,17 +66,11 @@ func newRoot(goos string) *cobra.Command {
 
 	// Every command is listed here. Add new ones in alphabetical order.
 	root.AddCommand(
+		calendar.New(),
 		newSkillCommand(),
 		newVersionCommand(),
 		weather.New(),
 	)
-	// Commands that only work on macOS. ax built for another system leaves
-	// them out, so `ax skill` there doesn't list them.
-	if goos == "darwin" {
-		root.AddCommand(
-			calendar.New(),
-		)
-	}
 
 	markArgErrorsAsUsage(root)
 	return root
