@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/davidpdrsn/ax/internal/output"
@@ -73,33 +75,60 @@ func (n Name) unit() string { return "ax-site-" + string(n) + ".service" }
 
 // Source is what a site serves.
 type Source interface {
-	// command is the ax command line that serves the site on port, or nil
-	// when something else listens on the port.
-	command(port int) []string
+	// process is the program that serves the site on port, given the path
+	// to run ax by, or nil when something else listens on the port.
+	process(port int, ax string) *process
 	// String says what the site serves. The site's service records it.
 	String() string
+}
+
+// A process is a program that a site's unit runs.
+type process struct {
+	Argv []string
+	// Dir is the working directory, or empty for the home folder.
+	Dir string
+	// Env holds KEY=VALUE pairs.
+	Env []string
 }
 
 // Files serves the files in a folder.
 type Files struct{ Dir string }
 
-func (f Files) command(port int) []string {
-	return []string{"site", "serve-files", "--port", strconv.Itoa(port), f.Dir}
+func (f Files) process(port int, ax string) *process {
+	return &process{Argv: []string{ax, "site", "serve-files", "--port", strconv.Itoa(port), f.Dir}}
 }
 func (f Files) String() string { return "files " + f.Dir }
+
+// Command runs a shell command line that serves the site on the port in
+// $PORT. It runs in Dir with the PATH it was published with, through Shell.
+type Command struct {
+	Line  string
+	Dir   string
+	Path  string
+	Shell string
+}
+
+func (c Command) process(port int, _ string) *process {
+	return &process{
+		Argv: []string{c.Shell, "-c", c.Line},
+		Dir:  c.Dir,
+		Env:  []string{"PORT=" + strconv.Itoa(port), "PATH=" + c.Path},
+	}
+}
+func (c Command) String() string { return fmt.Sprintf("command %q in %s", c.Line, c.Dir) }
 
 // Port forwards to something that already listens on a local port.
 type Port struct{}
 
-func (Port) command(int) []string { return nil }
-func (Port) String() string       { return "port" }
+func (Port) process(int, string) *process { return nil }
+func (Port) String() string               { return "port" }
 
 // Directory serves the page that lists every site. Tailnet is the tailnet's
 // DNS name, for the links.
 type Directory struct{ Tailnet string }
 
-func (d Directory) command(port int) []string {
-	return []string{"site", "serve-directory", "--port", strconv.Itoa(port), "--tailnet", d.Tailnet}
+func (d Directory) process(port int, ax string) *process {
+	return &process{Argv: []string{ax, "site", "serve-directory", "--port", strconv.Itoa(port), "--tailnet", d.Tailnet}}
 }
 func (Directory) String() string { return "directory" }
 
@@ -193,24 +222,36 @@ func newListCommand() *cobra.Command {
 
 func newPublishCommand() *cobra.Command {
 	var port int
+	var command string
 	var directory bool
 	cmd := &cobra.Command{
 		Use:   "publish NAME [DIR]",
-		Short: "Publish a folder or a local port at https://NAME.<tailnet>",
-		Long: `Publish a folder or a local port at https://NAME.<tailnet>.
+		Short: "Publish a folder, a server or a local port at https://NAME.<tailnet>",
+		Long: `Publish a folder, a server or a local port at https://NAME.<tailnet>.
 
 With DIR, ax serves the files in DIR from a systemd user unit,
 ax-site-NAME.service, on a free port from 8500 to 8999. It serves the folder
 in place, so a change to the files shows at once. Files and folders whose
-names start with a dot, such as .git, are left out. With --port, the site
-forwards to something else that listens on that local port. With
---directory, ax serves the page that lists every site.
+names start with a dot, such as .git, are left out.
+
+With --command, the unit runs a server: the command line, through sh, in the
+current folder, with PORT set to a free port and the PATH you publish with.
+The server must listen on 127.0.0.1:$PORT. The unit restarts it when it exits
+and starts it at boot. Run anything it needs from a stable path, such as a
+nix build --out-link, rather than from a nix develop shell, whose store
+paths a garbage collection can delete. Publish again to restart it, such as
+after an update.
+
+With --port, the site forwards to something else that listens on that local
+port, and keeping it running is up to you. With --directory, ax serves the
+page that lists every site.
 
 Publishing a name that exists on this machine replaces that site. A name
 another machine publishes is refused. The new name can take up to a minute
 to resolve on other machines.`,
 		Example: `  ax site publish ai-review ~/research-ai-review/site
-  ax site publish games --port 8417
+  ax site publish games --command ./app/bin/gaming-backlog
+  ax site publish website --port 3001
   ax site publish sites --directory`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := cobra.RangeArgs(1, 2)(cmd, args); err != nil {
@@ -220,13 +261,16 @@ to resolve on other machines.`,
 				return err
 			}
 			given := 0
-			for _, set := range []bool{len(args) == 2, cmd.Flags().Changed("port"), directory} {
+			for _, set := range []bool{len(args) == 2, cmd.Flags().Changed("command"), cmd.Flags().Changed("port"), directory} {
 				if set {
 					given++
 				}
 			}
 			if given != 1 {
-				return errors.New("give exactly one of DIR, --port or --directory")
+				return errors.New("give exactly one of DIR, --command, --port or --directory")
+			}
+			if cmd.Flags().Changed("command") && strings.TrimSpace(command) == "" {
+				return errors.New("--command is empty")
 			}
 			if cmd.Flags().Changed("port") && (port < 1 || port > 65535) {
 				return fmt.Errorf("--port %d isn't a port", port)
@@ -246,6 +290,16 @@ to resolve on other machines.`,
 					return err
 				}
 				source = Files{Dir: dir}
+			case cmd.Flags().Changed("command"):
+				dir, err := os.Getwd()
+				if err != nil {
+					return err
+				}
+				shell, err := exec.LookPath("sh")
+				if err != nil {
+					return err
+				}
+				source = Command{Line: command, Dir: dir, Path: os.Getenv("PATH"), Shell: shell}
 			case directory:
 				tailnet, err := tailnetName(cmd.Context())
 				if err != nil {
@@ -265,7 +319,8 @@ to resolve on other machines.`,
 			})
 		},
 	}
-	cmd.Flags().IntVar(&port, "port", 0, "forward to this local port instead of serving a folder")
+	cmd.Flags().StringVar(&command, "command", "", "run this server, which listens on $PORT, in the current folder")
+	cmd.Flags().IntVar(&port, "port", 0, "forward to something that already listens on this local port")
 	cmd.Flags().BoolVar(&directory, "directory", false, "serve the page that lists every site")
 	return cmd
 }

@@ -50,7 +50,7 @@ func publish(ctx context.Context, name Name, source Source, port int, log io.Wri
 		}
 	}
 
-	if source.command(0) == nil {
+	if _, forwards := source.(Port); forwards {
 		if err := removeUnit(ctx, name); err != nil {
 			return Site{}, err
 		}
@@ -179,7 +179,7 @@ func portFree(port int) bool {
 
 func waitForPort(ctx context.Context, port int) error {
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	var d net.Dialer
 	for {

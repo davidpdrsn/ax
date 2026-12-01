@@ -62,11 +62,24 @@ func TestPickPort(t *testing.T) {
 }
 
 func TestUnitFile(t *testing.T) {
-	source := Files{Dir: "/home/me/100% $site"}
-	unit := unitFile("ai-review", source, "/run/current-system/sw/bin/ax", source.command(8500))
+	files := Files{Dir: "/home/me/100% $site"}
+	unit := unitFile("ai-review", files, files.process(8500, "/run/current-system/sw/bin/ax"))
 	want := `ExecStart="/run/current-system/sw/bin/ax" "site" "serve-files" "--port" "8500" "/home/me/100%% $$site"`
 	if !strings.Contains(unit, want+"\n") {
 		t.Errorf("unit has no line\n%s\n%s", want, unit)
+	}
+
+	command := Command{Line: `./app/bin/games --name "$USER"`, Dir: "/home/me/games", Path: "/bin:/usr/bin", Shell: "/bin/sh"}
+	unit = unitFile("games", command, command.process(8501, "ax"))
+	for _, want := range []string{
+		`ExecStart="/bin/sh" "-c" "./app/bin/games --name \"$$USER\""`,
+		`WorkingDirectory=/home/me/games`,
+		`Environment="PORT=8501"`,
+		`Environment="PATH=/bin:/usr/bin"`,
+	} {
+		if !strings.Contains(unit, want+"\n") {
+			t.Errorf("unit has no line\n%s\n%s", want, unit)
+		}
 	}
 }
 

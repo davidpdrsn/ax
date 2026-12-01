@@ -44,6 +44,8 @@ func TestExitCodes(t *testing.T) {
 		{[]string{"site", "publish", "x", "dir", "--port", "80"}, exitUsage},
 		{[]string{"site", "publish", "x", "--port", "80", "--directory"}, exitUsage},
 		{[]string{"site", "publish", "x", "--port", "0"}, exitUsage},
+		{[]string{"site", "publish", "x", "--command", " "}, exitUsage},
+		{[]string{"site", "publish", "x", "--command", "srv", "--port", "80"}, exitUsage},
 		{[]string{"site", "rm"}, exitUsage},
 		{[]string{"site", "rm", "-x"}, exitUsage},
 		{[]string{"weather", "extra-arg"}, exitUsage},

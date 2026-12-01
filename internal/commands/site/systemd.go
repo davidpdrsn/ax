@@ -21,33 +21,48 @@ func unitPath(name Name) (string, error) {
 	return filepath.Join(dir, "systemd", "user", name.unit()), nil
 }
 
-// unitFile returns the unit that runs ax with args. Lingering starts it at
-// boot, without a login.
-func unitFile(name Name, source Source, ax string, args []string) string {
-	quoted := make([]string, 0, len(args)+1)
-	for _, arg := range append([]string{ax}, args...) {
-		quoted = append(quoted, quoteSystemd(arg))
+// unitFile returns the unit that runs p. Lingering starts it at boot,
+// without a login.
+func unitFile(name Name, source Source, p *process) string {
+	var service strings.Builder
+	argv := make([]string, len(p.Argv))
+	for i, arg := range p.Argv {
+		argv[i] = quoteArg(arg)
+	}
+	fmt.Fprintf(&service, "ExecStart=%s\n", strings.Join(argv, " "))
+	if p.Dir != "" {
+		fmt.Fprintf(&service, "WorkingDirectory=%s\n", escapeSpecifiers(p.Dir))
+	}
+	for _, env := range p.Env {
+		fmt.Fprintf(&service, "Environment=%s\n", quoteEnv(env))
 	}
 	return fmt.Sprintf(`# Written by ax site publish. Remove it with ax site rm %s.
 [Unit]
 Description=ax site %s: %s
 
 [Service]
-ExecStart=%s
-Restart=always
+%sRestart=always
 RestartSec=5
 
 [Install]
 WantedBy=default.target
-`, name, name, source, strings.Join(quoted, " "))
+`, name, name, escapeSpecifiers(source.String()), service.String())
 }
 
-// quoteSystemd quotes s as one argument of a systemd command line, where %
-// starts a specifier and $ a variable.
-func quoteSystemd(s string) string {
-	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`, `$`, `$$`)
-	return `"` + r.Replace(s) + `"`
+// quoteArg quotes s as one argument of ExecStart, where % starts a specifier
+// and $ a variable.
+func quoteArg(s string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`, `$`, `$$`).Replace(s) + `"`
 }
+
+// quoteEnv quotes a KEY=VALUE pair for Environment, where % starts a
+// specifier.
+func quoteEnv(s string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`).Replace(s) + `"`
+}
+
+// escapeSpecifiers escapes the % that starts a specifier in a unit setting.
+func escapeSpecifiers(s string) string { return strings.ReplaceAll(s, "%", "%%") }
 
 // axPath returns the path to run ax by in a unit: the path this ax was run
 // by, without resolving symlinks. On a server that's
@@ -73,7 +88,7 @@ func installUnit(ctx context.Context, name Name, source Source, port int) error 
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(path, []byte(unitFile(name, source, ax, source.command(port))), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(unitFile(name, source, source.process(port, ax))), 0o644); err != nil {
 		return err
 	}
 	for _, args := range [][]string{{"daemon-reload"}, {"enable", name.unit()}, {"restart", name.unit()}} {
