@@ -37,6 +37,15 @@ func TestExitCodes(t *testing.T) {
 		{[]string{"calendar", "update", "some-id"}, exitUsage},
 		{[]string{"calendar", "update", "some-id", "--duration", "-1h"}, exitUsage},
 		{[]string{"calendar", "delete"}, exitUsage},
+		{[]string{"site"}, exitOK},
+		{[]string{"site", "publish"}, exitUsage},
+		{[]string{"site", "publish", "Bad_Name", "--port", "80"}, exitUsage},
+		{[]string{"site", "publish", "x"}, exitUsage},
+		{[]string{"site", "publish", "x", "dir", "--port", "80"}, exitUsage},
+		{[]string{"site", "publish", "x", "--port", "80", "--directory"}, exitUsage},
+		{[]string{"site", "publish", "x", "--port", "0"}, exitUsage},
+		{[]string{"site", "rm"}, exitUsage},
+		{[]string{"site", "rm", "-x"}, exitUsage},
 		{[]string{"weather", "extra-arg"}, exitUsage},
 	}
 	for _, tt := range tests {

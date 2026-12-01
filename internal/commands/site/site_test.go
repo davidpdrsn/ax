@@ -1,0 +1,113 @@
+package site
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+)
+
+func TestParseName(t *testing.T) {
+	for _, ok := range []string{"a", "ai-review", "games2", strings.Repeat("a", 63)} {
+		if _, err := parseName(ok); err != nil {
+			t.Errorf("parseName(%q): %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", "-a", "a-", "AI", "a.b", "a_b", "svc:a", strings.Repeat("a", 64)} {
+		if _, err := parseName(bad); err == nil {
+			t.Errorf("parseName(%q) succeeded", bad)
+		}
+	}
+}
+
+func svc(name, machine, port, serves string) service {
+	return service{
+		Name: "svc:" + name,
+		Tags: []string{siteTag},
+		Annotations: map[string]string{
+			annotationMachine: machine,
+			annotationPort:    port,
+			annotationServes:  serves,
+		},
+	}
+}
+
+func TestPickPort(t *testing.T) {
+	allFree := func(int) bool { return true }
+	services := []service{
+		svc("a", "butbox", "8500", "files /a"),
+		svc("b", "hetzner-1", "8501", "files /b"),
+		svc("games", "butbox", "8417", "port"),
+	}
+	taken := takenPorts(services, "butbox")
+
+	if got := pickPort(service{}, false, taken, allFree); got != 8501 {
+		t.Errorf("new site: port %d, want 8501, the first one no site on butbox has", got)
+	}
+	if got := pickPort(services[0], true, taken, allFree); got != 8500 {
+		t.Errorf("republished site: port %d, want its old 8500", got)
+	}
+	if got := pickPort(services[2], true, taken, allFree); got != 8501 {
+		t.Errorf("port site turned into files: port %d, want 8501 from the range", got)
+	}
+	if got := pickPort(service{}, false, taken, func(p int) bool { return p > 8600 }); got != 8601 {
+		t.Errorf("busy ports: port %d, want 8601", got)
+	}
+	if got := pickPort(service{}, false, taken, func(int) bool { return false }); got != 0 {
+		t.Errorf("no free port: port %d, want 0", got)
+	}
+}
+
+func TestUnitFile(t *testing.T) {
+	source := Files{Dir: "/home/me/100% $site"}
+	unit := unitFile("ai-review", source, "/run/current-system/sw/bin/ax", source.command(8500))
+	want := `ExecStart="/run/current-system/sw/bin/ax" "site" "serve-files" "--port" "8500" "/home/me/100%% $$site"`
+	if !strings.Contains(unit, want+"\n") {
+		t.Errorf("unit has no line\n%s\n%s", want, unit)
+	}
+}
+
+func TestSitesOf(t *testing.T) {
+	services := []service{
+		svc("ai-review", "butbox", "8500", "files /x"),
+		{Name: "svc:legacy", Tags: []string{siteTag}},
+		{Name: "svc:other", Tags: []string{"tag:other"}},
+	}
+	sites := sitesOf(services, "tail.ts.net")
+	if len(sites) != 2 {
+		t.Fatalf("got %d sites, want 2: %+v", len(sites), sites)
+	}
+	want := Site{Name: "ai-review", URL: "https://ai-review.tail.ts.net", Machine: "butbox", Port: 8500, Serves: "files /x"}
+	if sites[0] != want {
+		t.Errorf("got %+v, want %+v", sites[0], want)
+	}
+	if sites[1] != (Site{Name: "legacy", URL: "https://legacy.tail.ts.net"}) {
+		t.Errorf("legacy service: got %+v", sites[1])
+	}
+}
+
+func TestDirectoryPage(t *testing.T) {
+	sites := sitesOf([]service{
+		svc("games", "butbox", "8417", "port"),
+		svc("sites", "butbox", "8501", "directory"),
+		svc("stonks", "hetzner-1", "7418", "port"),
+		svc("x<y", "butbox", "8500", "port"),
+	}, "tail.ts.net")
+	var page bytes.Buffer
+	if err := directoryPage(&page, sites, "tail.ts.net"); err != nil {
+		t.Fatal(err)
+	}
+	html := page.String()
+	for _, want := range []string{
+		`<a href="https://games.tail.ts.net">games</a>`,
+		`data-machine="hetzner-1" aria-pressed="false">hetzner-1</button>`,
+		`3 sites`,
+		`x&lt;y`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("page has no %q", want)
+		}
+	}
+	if strings.Contains(html, "https://sites.tail.ts.net") {
+		t.Error("page lists the directory itself")
+	}
+}

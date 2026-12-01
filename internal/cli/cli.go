@@ -8,6 +8,7 @@ import (
 	"io"
 
 	"github.com/davidpdrsn/ax/internal/commands/calendar"
+	"github.com/davidpdrsn/ax/internal/commands/site"
 	"github.com/davidpdrsn/ax/internal/commands/weather"
 	"github.com/spf13/cobra"
 )
@@ -67,6 +68,7 @@ func newRoot() *cobra.Command {
 	// Every command is listed here. Add new ones in alphabetical order.
 	root.AddCommand(
 		calendar.New(),
+		site.New(),
 		newSkillCommand(),
 		newVersionCommand(),
 		weather.New(),
