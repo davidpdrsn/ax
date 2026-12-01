@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -26,7 +27,7 @@ func newServeFilesCommand() *cobra.Command {
 		Hidden: true,
 		Args:   cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return listen(cmd.Context(), port, http.FileServer(http.Dir(args[0])))
+			return listen(cmd.Context(), port, filesHandler(args[0]))
 		},
 	}
 	cmd.Flags().IntVar(&port, "port", 0, "local port to listen on")
@@ -55,6 +56,21 @@ func newServeDirectoryCommand() *cobra.Command {
 	_ = cmd.MarkFlagRequired("port")
 	_ = cmd.MarkFlagRequired("tailnet")
 	return cmd
+}
+
+// filesHandler serves the files in dir, except those with a part of their
+// path that starts with a dot, so publishing a repo doesn't publish its .git.
+func filesHandler(dir string) http.Handler {
+	files := http.FileServer(http.Dir(dir))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for part := range strings.SplitSeq(r.URL.Path, "/") {
+			if strings.HasPrefix(part, ".") {
+				http.NotFound(w, r)
+				return
+			}
+		}
+		files.ServeHTTP(w, r)
+	})
 }
 
 // listen serves handler on the local port until ctx is done.

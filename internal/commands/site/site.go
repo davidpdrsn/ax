@@ -201,7 +201,8 @@ func newPublishCommand() *cobra.Command {
 
 With DIR, ax serves the files in DIR from a systemd user unit,
 ax-site-NAME.service, on a free port from 8500 to 8999. It serves the folder
-in place, so a change to the files shows at once. With --port, the site
+in place, so a change to the files shows at once. Files and folders whose
+names start with a dot, such as .git, are left out. With --port, the site
 forwards to something else that listens on that local port. With
 --directory, ax serves the page that lists every site.
 

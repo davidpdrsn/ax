@@ -2,6 +2,10 @@ package site
 
 import (
 	"bytes"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -109,5 +113,26 @@ func TestDirectoryPage(t *testing.T) {
 	}
 	if strings.Contains(html, "https://sites.tail.ts.net") {
 		t.Error("page lists the directory itself")
+	}
+}
+
+func TestFilesHandlerHidesDotPaths(t *testing.T) {
+	dir := t.TempDir()
+	for path, body := range map[string]string{"index.html": "page", ".git/HEAD": "ref", "a/.env": "secret"} {
+		full := filepath.Join(dir, path)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler := filesHandler(dir)
+	for path, want := range map[string]int{"/": 200, "/index.html": 301, "/.git/HEAD": 404, "/.git/": 404, "/a/.env": 404} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != want {
+			t.Errorf("GET %s: %d, want %d", path, rec.Code, want)
+		}
 	}
 }
