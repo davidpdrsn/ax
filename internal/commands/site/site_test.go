@@ -119,6 +119,7 @@ func TestDirectoryPage(t *testing.T) {
 		`data-machine="hetzner-1" aria-pressed="false">hetzner-1</button>`,
 		`3 sites`,
 		`x&lt;y`,
+		`<link rel="apple-touch-icon" href="/apple-touch-icon.png">`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("page has no %q", want)
@@ -126,6 +127,14 @@ func TestDirectoryPage(t *testing.T) {
 	}
 	if strings.Contains(html, "https://sites.tail.ts.net") {
 		t.Error("page lists the directory itself")
+	}
+}
+
+func TestDirectoryHandlerServesIcon(t *testing.T) {
+	rec := httptest.NewRecorder()
+	directoryHandler(nil, "tail.ts.net").ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/apple-touch-icon.png", nil))
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != "image/png" || !bytes.Equal(rec.Body.Bytes(), touchIcon) {
+		t.Errorf("GET /apple-touch-icon.png: %d %q, want the icon as image/png", rec.Code, rec.Header().Get("Content-Type"))
 	}
 }
 

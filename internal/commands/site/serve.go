@@ -92,11 +92,24 @@ func listen(ctx context.Context, port int, handler http.Handler) error {
 	return nil
 }
 
-// directoryHandler serves the directory page on every path. It asks the API
-// for the sites on each request and tells browsers not to keep the page, so
-// it never shows an old list.
+// touchIcon is the directory's icon, which iOS shows for it on the home
+// screen. It is apple-touch-icon.svg rendered with
+// magick -density 300 -background none apple-touch-icon.svg -resize 180x180 -alpha remove -alpha off apple-touch-icon.png
+//
+//go:embed apple-touch-icon.png
+var touchIcon []byte
+
+// directoryHandler serves the directory's icon at /apple-touch-icon.png and
+// the directory page on every other path. It asks the API for the sites on
+// each request and tells browsers not to keep the page, so it never shows an
+// old list.
 func directoryHandler(api *api, tailnet string) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /apple-touch-icon.png", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "max-age=86400")
+		http.ServeContent(w, r, "apple-touch-icon.png", time.Time{}, bytes.NewReader(touchIcon))
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		services, err := api.services(r.Context())
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
@@ -111,6 +124,7 @@ func directoryHandler(api *api, tailnet string) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write(page.Bytes())
 	})
+	return mux
 }
 
 //go:embed directory.html

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180" width="180" height="180">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a6fc0"/>
+      <stop offset="1" stop-color="#124a8a"/>
+    </linearGradient>
+  </defs>
+  <rect width="180" height="180" fill="url(#bg)"/>
+  <!-- browser window -->
+  <rect x="22" y="30" width="136" height="120" rx="15" fill="#f5f5f6"/>
+  <path d="M37 30 h106 a15 15 0 0 1 15 15 v11 h-136 v-11 a15 15 0 0 1 15 -15 z" fill="#91bfff"/>
+  <circle cx="39" cy="43" r="4.5" fill="#1759a4"/>
+  <circle cx="53" cy="43" r="4.5" fill="#1759a4"/>
+  <circle cx="67" cy="43" r="4.5" fill="#1759a4"/>
+  <!-- server units -->
+  <rect x="36" y="68" width="108" height="32" rx="7" fill="#272b31"/>
+  <rect x="36" y="106" width="108" height="32" rx="7" fill="#272b31"/>
+  <circle cx="53" cy="84" r="5.5" fill="#4ade80"/>
+  <circle cx="53" cy="122" r="5.5" fill="#4ade80"/>
+  <rect x="96" y="81" width="34" height="6" rx="3" fill="#5b6270"/>
+  <rect x="96" y="119" width="34" height="6" rx="3" fill="#5b6270"/>
+</svg>
